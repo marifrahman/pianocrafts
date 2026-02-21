@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Piano Crafts</title>
+  <meta name="description" content="Piano Crafts – notes fall, you play!" />
+  <meta name="theme-color" content="#c77dff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Piano Crafts" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <!-- manifest injected by JS below -->
+  <link id="pwa-manifest" rel="manifest" />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; }
+    #root { min-height: 100vh; }
+    input[type=range] { -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: #e0d0ff; outline: none; cursor: pointer; }
+    input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #c77dff; cursor: pointer; }
+    input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: none; border-radius: 50%; background: #c77dff; cursor: pointer; }
+    ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background: #c77dff44; border-radius: 3px; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ─── YOUR ANTHROPIC API KEY ──────────────────────────────────────────────────
+// Either hard-code it here, or leave blank to show the key entry screen.
+const HARDCODED_API_KEY = "";   // e.g. "sk-ant-..."
+
+// ─── Layout constants ────────────────────────────────────────────────────────
+const WW=52, BW=32, GAP=2;
+const WHITE_NOTES=["C4","D4","E4","F4","G4","A4","B4","C5","D5","E5","F5","G5"];
+const BLACK_MAP={"C#4":0,"D#4":1,"F#4":3,"G#4":4,"A#4":5,"C#5":7,"D#5":8,"F#5":10};
+const ALL_NOTES=["C4","C#4","D4","D#4","E4","F4","F#4","G4","G#4","A4","A#4","B4","C5","C#5","D5","D#5","E5","F5","F#5","G5"];
+const VALID=new Set(ALL_NOTES);
+const TOTAL_W=WHITE_NOTES.length*(WW+GAP)-GAP;
+const GH=380, HIT_Y=GH-20, HIT_WIN=0.18;
+const FALL_DEFAULT=2.0;
+
+const SONGS=[
+  ["Happy Birthday","Happy Birthday"],["Twinkle twinkle little star","Twinkle Twinkle"],
+  ["Mary had a little lamb","Mary Had a Lamb"],["Jingle Bells","Jingle Bells"],
+  ["Amazing Grace","Amazing Grace"],["Silent Night","Silent Night"],
+  ["Fur Elise","Für Elise"],["Ode to Joy","Ode to Joy"],
+];
+const CHIPS=["#ffe0e6","#ffecd6","#fffbd6","#d6f5e0","#d6ecff","#ead6ff","#ffd6f0","#d6fff4"];
+const WHITE_COL=["#ffd6d6","#ffe8d6","#fffbd6","#d6f5e0","#d6eeff","#ead6ff","#ffd6f0","#ffd6d6","#ffe8d6","#fffbd6","#d6f5e0","#d6eeff"];
+const NOTE_COL={C4:"#ff9eb5","C#4":"#e87a96",D4:"#ffbe8a","D#4":"#e0a060",E4:"#ffe680",F4:"#90f0a8","F#4":"#5dcc75",G4:"#80d4ff","G#4":"#55aaee",A4:"#c9a0ff","A#4":"#a070e0",B4:"#ff9de6",C5:"#ff9eb5","C#5":"#e87a96",D5:"#ffbe8a","D#5":"#e0a060",E5:"#ffe680",F5:"#90f0a8","F#5":"#5dcc75",G5:"#80d4ff"};
+
+const FREQS={C4:261.63,"C#4":277.18,D4:293.66,"D#4":311.13,E4:329.63,F4:349.23,"F#4":369.99,G4:392,"G#4":415.3,A4:440,"A#4":466.16,B4:493.88,C5:523.25,"C#5":554.37,D5:587.33,"D#5":622.25,E5:659.25,F5:698.46,"F#5":739.99,G5:783.99};
+const KB={a:"C4",w:"C#4",s:"D4",e:"D#4",d:"E4",f:"F4",t:"F#4",g:"G4",y:"G#4",h:"A4",u:"A#4",j:"B4",k:"C5",o:"C#5",l:"D5",p:"D#5",";":" E5","'":"F5"};
+
+function noteRect(note){
+  const wi=WHITE_NOTES.indexOf(note);
+  if(wi!==-1) return {x:wi*(WW+GAP),w:WW};
+  const bi=BLACK_MAP[note];
+  if(bi!==undefined) return {x:bi*(WW+GAP)+WW-BW/2+GAP/2,w:BW};
+  return null;
+}
+
+// ─── Audio ────────────────────────────────────────────────────────────────────
+let _ctx=null;
+function getACtx(){
+  if(!_ctx) _ctx=new (window.AudioContext||window.webkitAudioContext)();
+  if(_ctx.state==="suspended") _ctx.resume();
+  return _ctx;
+}
+function playTone(note,dur=0.5){
+  const freq=FREQS[note]; if(!freq) return;
+  const ctx=getACtx(),t=ctx.currentTime;
+  const comp=ctx.createDynamicsCompressor();
+  comp.threshold.value=-12;comp.knee.value=8;comp.ratio.value=4;comp.attack.value=0.003;comp.release.value=0.2;
+  comp.connect(ctx.destination);
+  [[1,.70],[2,.25],[3,.12],[4,.06],[5,.03]].forEach(([m,g])=>{
+    const f=freq*m*(1+(m-1)*0.0004*freq/440);
+    if(f>ctx.sampleRate/2)return;
+    const o=ctx.createOscillator(),gn=ctx.createGain();
+    o.connect(gn);gn.connect(comp);o.frequency.value=f;o.type="sine";
+    const s=g*0.35,d=Math.max(0.3,dur*0.6)/m;
+    gn.gain.setValueAtTime(0,t);gn.gain.linearRampToValueAtTime(g,t+0.005);
+    gn.gain.exponentialRampToValueAtTime(s,t+0.08+d*0.1);gn.gain.exponentialRampToValueAtTime(s*0.6,t+dur*0.7);
+    gn.gain.exponentialRampToValueAtTime(0.0001,t+dur+0.15);
+    o.start(t);o.stop(t+dur+0.2);
+  });
+}
+
+// ─── API helper ───────────────────────────────────────────────────────────────
+async function callClaude(apiKey, prompt){
+  const res=await fetch("https://api.anthropic.com/v1/messages",{
+    method:"POST",
+    headers:{
+      "Content-Type":"application/json",
+      "x-api-key":apiKey,
+      "anthropic-version":"2023-06-01",
+      "anthropic-dangerous-direct-browser-access":"true"
+    },
+    body:JSON.stringify({
+      model:"claude-sonnet-4-20250514",
+      max_tokens:1200,
+      messages:[{role:"user",content:prompt}]
+    })
+  });
+  if(!res.ok) throw new Error(`API error ${res.status}`);
+  const data=await res.json();
+  return data.content.find(c=>c.type==="text")?.text||"";
+}
+
+// ─── Main App ─────────────────────────────────────────────────────────────────
+function App(){
+  const storedKey=localStorage.getItem("pc_api_key")||"";
+  const [apiKey,setApiKey]=useState(HARDCODED_API_KEY||storedKey);
+  const [keyInput,setKeyInput]=useState("");
+  const [phase,setPhase]=useState(HARDCODED_API_KEY||storedKey?"menu":"apikey");
+  const [songInput,setSongInput]=useState("");
+  const [inputFocus,setInputFocus]=useState(false);
+  const [gameTitle,setGameTitle]=useState("");
+  const [score,setScore]=useState(0);
+  const [combo,setCombo]=useState(0);
+  const [floats,setFloats]=useState([]);
+  const [litKeys,setLitKeys]=useState(new Set());
+  const [pressedKeys,setPressedKeys]=useState(new Set());
+  const [countdown,setCountdown]=useState(3);
+  const [songStats,setSongStats]=useState(null);
+  const [fallSecs,setFallSecs]=useState(FALL_DEFAULT);
+  const [installable,setInstallable]=useState(false);
+
+  const canvasRef=useRef(null);
+  const rafRef=useRef(null);
+  const gameRef=useRef(null);
+  const phaseRef=useRef("menu");
+  const fallSecsRef=useRef(FALL_DEFAULT);
+  const fid=useRef(0);
+  const installPrompt=useRef(null);
+
+  // PWA install prompt
+  useEffect(()=>{
+    const handler=e=>{e.preventDefault();installPrompt.current=e;setInstallable(true);};
+    window.addEventListener("beforeinstallprompt",handler);
+    return()=>window.removeEventListener("beforeinstallprompt",handler);
+  },[]);
+
+  const handleInstall=()=>{
+    if(!installPrompt.current)return;
+    installPrompt.current.prompt();
+    installPrompt.current.userChoice.then(()=>{installPrompt.current=null;setInstallable(false);});
+  };
+
+  // ── Build game ──────────────────────────────────────────────────────────────
+  function buildGame(parsedNotes,title){
+    const notes=parsedNotes
+      .filter(n=>VALID.has(n.note)&&noteRect(n.note))
+      .map((n,i)=>({id:i,note:n.note,startTime:n.time+fallSecsRef.current,dur:Math.max(n.duration||0.3,0.2),hit:false,missed:false}));
+    return{notes,title,startMs:Date.now(),score:0,combo:0,maxCombo:0,hits:0,misses:0};
+  }
+
+  // ── Load song ───────────────────────────────────────────────────────────────
+  async function loadSong(text){
+    if(!text.trim())return;
+    phaseRef.current="loading";setPhase("loading");
+    try{
+      const prompt=`Convert this song to a piano melody. Available notes: ${ALL_NOTES.join(" ")}\n\nSong: "${text}"\n\nOutput ONLY valid JSON (no markdown):\n{"title":"Song Name","notes":[{"note":"C4","duration":0.4,"time":0.0}]}\n\nRules: 30–50 notes, complete melody, realistic timing (time = seconds from 0), durations 0.2–0.8s.`;
+      const raw=await callClaude(apiKey,prompt);
+      const json=JSON.parse(raw.replace(/```[a-z]*|```/g,"").trim());
+      gameRef.current=buildGame(json.notes,json.title);
+      setGameTitle(json.title);
+      phaseRef.current="countdown";setPhase("countdown");
+      let c=3;setCountdown(3);
+      const iv=setInterval(()=>{
+        c--;
+        if(c<=0){
+          clearInterval(iv);
+          gameRef.current.startMs=Date.now();
+          phaseRef.current="playing";setPhase("playing");
+          rafRef.current=requestAnimationFrame(tick);
+        }else setCountdown(c);
+      },1000);
+    }catch(err){
+      console.error(err);
+      alert("Couldn't load song. Check your API key or try again.");
+      phaseRef.current="menu";setPhase("menu");
+    }
+  }
+
+  // ── Game loop ───────────────────────────────────────────────────────────────
+  const tick=useCallback(()=>{
+    if(phaseRef.current!=="playing")return;
+    const cv=canvasRef.current;if(!cv)return;
+    const g=gameRef.current;if(!g)return;
+    const ctx=cv.getContext("2d");
+    const elapsed=(Date.now()-g.startMs)/1000;
+
+    g.notes.forEach(n=>{
+      if(!n.hit&&!n.missed&&elapsed>n.startTime+HIT_WIN){
+        n.missed=true;g.misses++;g.combo=0;setCombo(0);
+      }
+    });
+
+    const newLit=new Set();
+    g.notes.forEach(n=>{
+      if(!n.hit&&!n.missed){
+        const dt=n.startTime-elapsed;
+        if(dt>=-HIT_WIN&&dt<=0.35)newLit.add(n.note);
+      }
+    });
+    setLitKeys(newLit);
+
+    const lastNote=Math.max(...g.notes.map(n=>n.startTime+n.dur));
+    if(elapsed>lastNote+1.5){
+      cancelAnimationFrame(rafRef.current);
+      phaseRef.current="results";setPhase("results");
+      setSongStats({score:g.score,combo:g.maxCombo,hits:g.hits,misses:g.misses,total:g.notes.length});
+      setLitKeys(new Set());return;
+    }
+
+    // Draw
+    const W=TOTAL_W;
+    ctx.fillStyle="#0d1117";ctx.fillRect(0,0,W,GH);
+    WHITE_NOTES.forEach((_,i)=>{
+      ctx.fillStyle=i%2===0?"rgba(255,255,255,0.025)":"rgba(255,255,255,0.012)";
+      ctx.fillRect(i*(WW+GAP),0,WW,GH);
+    });
+    WHITE_NOTES.forEach((_,i)=>{
+      ctx.strokeStyle="rgba(255,255,255,0.06)";ctx.lineWidth=1;
+      ctx.beginPath();ctx.moveTo(i*(WW+GAP),0);ctx.lineTo(i*(WW+GAP),GH);ctx.stroke();
+    });
+    g.notes.forEach(n=>{
+      const r=noteRect(n.note);if(!r)return;
+      const pps=GH/fallSecsRef.current;
+      const botY=HIT_Y+(elapsed-n.startTime)*pps;
+      const barH=Math.max(n.dur*pps,14);
+      const topY=botY-barH;
+      if(botY<0||topY>GH)return;
+      const col=NOTE_COL[n.note]||"#aaddff";
+      ctx.globalAlpha=n.missed?0.2:1;
+      ctx.shadowColor=col;ctx.shadowBlur=n.missed?0:Math.abs(n.startTime-elapsed)<0.2?20:6;
+      const x=r.x+2,w=r.w-4,rad=5;
+      const gr=ctx.createLinearGradient(x,topY,x,botY);
+      gr.addColorStop(0,col+"ff");gr.addColorStop(1,col+"99");
+      ctx.fillStyle=n.missed?"#333":gr;
+      ctx.beginPath();
+      ctx.moveTo(x+rad,topY);ctx.lineTo(x+w-rad,topY);ctx.arcTo(x+w,topY,x+w,topY+rad,rad);
+      ctx.lineTo(x+w,botY-rad);ctx.arcTo(x+w,botY,x+w-rad,botY,rad);
+      ctx.lineTo(x+rad,botY);ctx.arcTo(x,botY,x,botY-rad,rad);
+      ctx.lineTo(x,topY+rad);ctx.arcTo(x,topY,x+rad,topY,rad);
+      ctx.closePath();ctx.fill();
+      if(!n.missed){ctx.fillStyle="rgba(255,255,255,0.28)";ctx.fillRect(x+3,topY+3,(w-6)*0.4,Math.min(barH-6,6));}
+      ctx.globalAlpha=1;ctx.shadowBlur=0;
+    });
+    ctx.strokeStyle="rgba(255,255,255,0.7)";ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(0,HIT_Y);ctx.lineTo(W,HIT_Y);ctx.stroke();
+    const hg=ctx.createLinearGradient(0,HIT_Y,0,GH);
+    hg.addColorStop(0,"rgba(255,255,255,0)");hg.addColorStop(1,"rgba(255,255,255,0.08)");
+    ctx.fillStyle=hg;ctx.fillRect(0,HIT_Y,W,GH-HIT_Y);
+    rafRef.current=requestAnimationFrame(tick);
+  },[]);
+
+  // ── Key press ───────────────────────────────────────────────────────────────
+  const pressKey=useCallback((note)=>{
+    getACtx();
+    if(phaseRef.current!=="playing")return;
+    const g=gameRef.current;if(!g)return;
+    const elapsed=(Date.now()-g.startMs)/1000;
+    let best=null,bestD=Infinity;
+    g.notes.forEach(n=>{
+      if(n.note!==note||n.hit||n.missed)return;
+      const d=Math.abs(elapsed-n.startTime);
+      if(d<HIT_WIN&&d<bestD){bestD=d;best=n;}
+    });
+    if(best){
+      best.hit=true;g.combo++;g.hits++;
+      if(g.combo>g.maxCombo)g.maxCombo=g.combo;
+      let pts,lbl,col;
+      if(bestD<0.05){pts=300;lbl="✨ PERFECT";col="#FFD700";}
+      else if(bestD<0.1){pts=150;lbl="🎵 GREAT";col="#00E5FF";}
+      else{pts=50;lbl="GOOD";col="#B2FF59";}
+      const bonus=pts+Math.floor(g.combo/10)*20;
+      g.score+=bonus;setScore(g.score);setCombo(g.combo);
+      playTone(note,Math.max(best.dur,0.35));
+      const r=noteRect(note);
+      if(r){const id=fid.current++;setFloats(p=>[...p,{id,x:r.x+r.w/2,lbl,col,pts:bonus}]);setTimeout(()=>setFloats(p=>p.filter(f=>f.id!==id)),900);}
+    }else{playTone(note,0.25);}
+    setPressedKeys(p=>new Set([...p,note]));
+    setTimeout(()=>setPressedKeys(p=>{const s=new Set(p);s.delete(note);return s;}),140);
+  },[]);
+
+  useEffect(()=>{
+    const down=e=>{if(inputFocus||e.repeat)return;const n=KB[e.key];if(n)pressKey(n);};
+    window.addEventListener("keydown",down);
+    return()=>window.removeEventListener("keydown",down);
+  },[pressKey,inputFocus]);
+
+  useEffect(()=>()=>cancelAnimationFrame(rafRef.current),[]);
+
+  // ── Piano ───────────────────────────────────────────────────────────────────
+  function PianoKeys(){
+    return(
+      <div style={{position:"relative",width:TOTAL_W,height:160,flexShrink:0}}>
+        {WHITE_NOTES.map((note,i)=>{
+          const isLit=litKeys.has(note),isP=pressedKeys.has(note);
+          const bc=WHITE_COL[i%WHITE_COL.length];
+          return(
+            <div key={note} onMouseDown={()=>pressKey(note)} style={{
+              position:"absolute",left:i*(WW+GAP),top:0,width:WW,height:160,zIndex:1,
+              background:isP?(NOTE_COL[note]||bc):isLit?bc:"#f8f0ff",
+              border:`2px solid ${isLit?(NOTE_COL[note]||"#c77dff")+"bb":"#ccc"}`,
+              borderRadius:"0 0 10px 10px",cursor:"pointer",
+              boxShadow:isLit?`0 0 22px ${NOTE_COL[note]||"#c77dff"}88`:"0 4px 10px rgba(0,0,0,0.12)",
+              transition:"background 0.07s,box-shadow 0.07s",
+              transform:isP?"scaleY(0.96)":"scaleY(1)",
+              display:"flex",flexDirection:"column",justifyContent:"flex-end",alignItems:"center",paddingBottom:10,userSelect:"none",
+            }}>
+              <span style={{fontSize:11,fontWeight:800,color:"#555",marginBottom:2}}>
+                {Object.keys(KB).find(k=>KB[k]===note)?.toUpperCase()}
+              </span>
+              <span style={{fontSize:9,color:"#aaa"}}>{note}</span>
+            </div>
+          );
+        })}
+        {Object.entries(BLACK_MAP).map(([note,wi])=>{
+          const r=noteRect(note);
+          const isLit=litKeys.has(note),isP=pressedKeys.has(note);
+          const nc=NOTE_COL[note]||"#c77dff";
+          return(
+            <div key={note} onMouseDown={()=>pressKey(note)} style={{
+              position:"absolute",left:r.x,top:0,width:r.w,height:100,zIndex:3,
+              background:isP?nc:isLit?nc+"bb":"#1e1830",
+              borderRadius:"0 0 8px 8px",cursor:"pointer",
+              boxShadow:isLit?`0 0 28px ${nc}cc`:"0 8px 18px rgba(0,0,0,0.6)",
+              transition:"background 0.07s,box-shadow 0.07s",
+              transform:isP?"scaleY(0.96)":"scaleY(1)",
+              display:"flex",flexDirection:"column",justifyContent:"flex-end",alignItems:"center",paddingBottom:8,userSelect:"none",
+            }}>
+              <span style={{fontSize:9,fontWeight:700,color:isLit||isP?"#111":"rgba(255,255,255,0.55)",background:"rgba(0,0,0,0.2)",padding:"1px 3px",borderRadius:3}}>
+                {Object.keys(KB).find(k=>KB[k]===note)?.toUpperCase()}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  // ── Speed slider shared ─────────────────────────────────────────────────────
+  function SpeedSlider({dark}){
+    const lc=dark?"#888":"#999";
+    return(
+      <div style={{display:"flex",alignItems:"center",gap:8}}>
+        <span style={{fontSize:"0.78rem",color:lc,whiteSpace:"nowrap"}}>Speed</span>
+        <span style={{fontSize:"0.95rem"}}>🐢</span>
+        <input type="range" min="1.0" max="3.5" step="0.25" value={fallSecs}
+          onChange={e=>{const v=parseFloat(e.target.value);setFallSecs(v);fallSecsRef.current=v;}}
+          style={{flex:1,minWidth:80,accentColor:"#c77dff"}}/>
+        <span style={{fontSize:"0.95rem"}}>🐇</span>
+        <span style={{fontSize:"0.78rem",fontWeight:700,color:"#c77dff",minWidth:40}}>
+          {fallSecs<=1.25?"Fast":fallSecs<=2.25?"Normal":"Slow"}
+        </span>
+      </div>
+    );
+  }
+
+  // ── API Key screen ──────────────────────────────────────────────────────────
+  if(phase==="apikey") return(
+    <div style={{minHeight:"100vh",background:"linear-gradient(135deg,#fff0f6,#f0f4ff,#f0fff6)",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"2rem"}}>
+      <div style={{fontSize:"3rem",marginBottom:"0.5rem"}}>🎹</div>
+      <h1 style={{fontSize:"2rem",fontWeight:900,background:"linear-gradient(90deg,#ff8fab,#c77dff,#48cae4)",WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent",marginBottom:"0.25rem"}}>Piano Crafts</h1>
+      <p style={{color:"#aaa",marginBottom:"2rem",fontSize:"0.9rem",textAlign:"center"}}>Enter your Anthropic API key to get started</p>
+      <div style={{background:"white",borderRadius:"1.25rem",boxShadow:"0 4px 28px rgba(180,140,255,0.15)",padding:"1.5rem",width:"100%",maxWidth:420}}>
+        <label style={{fontSize:"0.85rem",color:"#888",fontWeight:600,display:"block",marginBottom:"0.5rem"}}>Anthropic API Key</label>
+        <input type="password" value={keyInput} onChange={e=>setKeyInput(e.target.value)}
+          onKeyDown={e=>{if(e.key==="Enter"&&keyInput.trim()){localStorage.setItem("pc_api_key",keyInput.trim());setApiKey(keyInput.trim());setPhase("menu");}}}
+          placeholder="sk-ant-..."
+          style={{width:"100%",padding:"0.65rem 1rem",borderRadius:"0.75rem",border:"2px solid #e0d0ff",outline:"none",fontSize:"1rem",color:"#444",marginBottom:"1rem",fontFamily:"monospace"}}/>
+        <button onClick={()=>{if(!keyInput.trim())return;localStorage.setItem("pc_api_key",keyInput.trim());setApiKey(keyInput.trim());setPhase("menu");}}
+          disabled={!keyInput.trim()}
+          style={{width:"100%",padding:"0.7rem",borderRadius:"0.75rem",border:"none",cursor:keyInput.trim()?"pointer":"not-allowed",background:"linear-gradient(135deg,#c77dff,#48cae4)",color:"white",fontWeight:700,fontSize:"1rem",opacity:keyInput.trim()?1:0.45}}>
+          Get Started →
+        </button>
+        <p style={{fontSize:"0.75rem",color:"#ccc",marginTop:"0.75rem",textAlign:"center"}}>
+          Key is saved in your browser. Get one at <a href="https://console.anthropic.com" target="_blank" rel="noreferrer" style={{color:"#c77dff"}}>console.anthropic.com</a>
+        </p>
+      </div>
+    </div>
+  );
+
+  // ── Loading ─────────────────────────────────────────────────────────────────
+  if(phase==="loading") return(
+    <div style={{minHeight:"100vh",background:"#0d1117",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:"1.25rem"}}>
+      <div style={{fontSize:"3rem",animation:"spin 1.5s linear infinite"}}>🎵</div>
+      <p style={{color:"#c77dff",fontWeight:700,fontSize:"1.1rem"}}>Composing your song…</p>
+      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+    </div>
+  );
+
+  // ── Countdown ───────────────────────────────────────────────────────────────
+  if(phase==="countdown") return(
+    <div style={{minHeight:"100vh",background:"#0d1117",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:"1rem"}}>
+      <p style={{color:"#888"}}>Get ready — <span style={{color:"white",fontWeight:700}}>{gameTitle}</span></p>
+      <div key={countdown} style={{fontSize:"8rem",fontWeight:900,color:"#c77dff",lineHeight:1,animation:"pop 0.4s ease-out"}}>{countdown}</div>
+      <p style={{color:"#555",fontSize:"0.8rem"}}>Press keys when notes touch the line!</p>
+      <style>{`@keyframes pop{0%{transform:scale(2);opacity:0}100%{transform:scale(1);opacity:1}}`}</style>
+    </div>
+  );
+
+  // ── Results ─────────────────────────────────────────────────────────────────
+  if(phase==="results"&&songStats){
+    const acc=songStats.total>0?Math.round(songStats.hits/songStats.total*100):0;
+    const grade=acc>=95?"S":acc>=80?"A":acc>=60?"B":acc>=40?"C":"D";
+    const gc={S:"#FFD700",A:"#48cae4",B:"#b2ff59",C:"#ff9800",D:"#ff6b6b"}[grade];
+    return(
+      <div style={{minHeight:"100vh",background:"linear-gradient(135deg,#0d1117,#1a1428)",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",color:"white",gap:"0.75rem",padding:"1rem"}}>
+        <p style={{color:"#888",letterSpacing:"0.1em",textTransform:"uppercase",fontSize:"0.85rem"}}>Song Complete!</p>
+        <h2 style={{fontSize:"1.5rem",fontWeight:800}}>{gameTitle}</h2>
+        <div style={{fontSize:"5rem",fontWeight:900,color:gc,textShadow:`0 0 40px ${gc}88`,lineHeight:1}}>{grade}</div>
+        <div style={{background:"rgba(255,255,255,0.05)",borderRadius:"1rem",padding:"1.25rem 2rem",display:"grid",gridTemplateColumns:"1fr 1fr",gap:"1rem 2.5rem",width:260}}>
+          {[["SCORE",songStats.score.toLocaleString(),"#c77dff"],["MAX COMBO",songStats.combo+"x","#48cae4"],["ACCURACY",acc+"%","#b2ff59"],["HITS",`${songStats.hits}/${songStats.total}`,"#ff9eb5"]].map(([l,v,c])=>(
+            <div key={l} style={{textAlign:"center"}}>
+              <div style={{fontSize:"1.6rem",fontWeight:800,color:c}}>{v}</div>
+              <div style={{color:"#555",fontSize:"0.7rem"}}>{l}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{display:"flex",gap:"0.75rem",marginTop:"0.5rem"}}>
+          <button onClick={()=>{phaseRef.current="menu";setPhase("menu");setSongStats(null);}}
+            style={{padding:"0.6rem 1.4rem",borderRadius:"0.75rem",border:"none",cursor:"pointer",background:"rgba(255,255,255,0.1)",color:"white",fontWeight:700}}>← Menu</button>
+          <button onClick={()=>{const g=gameRef.current;g.notes.forEach(n=>{n.hit=false;n.missed=false;});g.score=0;g.combo=0;g.maxCombo=0;g.hits=0;g.misses=0;g.startMs=Date.now();setScore(0);setCombo(0);setFloats([]);setLitKeys(new Set());phaseRef.current="playing";setPhase("playing");rafRef.current=requestAnimationFrame(tick);}}
+            style={{padding:"0.6rem 1.4rem",borderRadius:"0.75rem",border:"none",cursor:"pointer",background:"linear-gradient(135deg,#c77dff,#48cae4)",color:"white",fontWeight:700}}>↺ Retry</button>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Playing ─────────────────────────────────────────────────────────────────
+  if(phase==="playing") return(
+    <div style={{minHeight:"100vh",background:"#0d1117",display:"flex",flexDirection:"column",alignItems:"center",padding:"0.6rem",overflow:"auto"}}>
+      <div style={{width:TOTAL_W,display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"0.5rem",padding:"0 4px"}}>
+        <div>
+          <div style={{color:"#c77dff",fontSize:"0.65rem",fontWeight:700,letterSpacing:"0.1em"}}>SCORE</div>
+          <div style={{color:"white",fontSize:"1.5rem",fontWeight:900}}>{score.toLocaleString()}</div>
+        </div>
+        <div style={{textAlign:"center",display:"flex",flexDirection:"column",alignItems:"center",gap:4}}>
+          <div style={{color:"#ccc",fontSize:"0.85rem",fontWeight:600,maxWidth:180,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{gameTitle}</div>
+          <div style={{width:160}}><SpeedSlider dark/></div>
+          <button onClick={()=>{cancelAnimationFrame(rafRef.current);phaseRef.current="menu";setPhase("menu");setLitKeys(new Set());}}
+            style={{padding:"2px 10px",borderRadius:"999px",border:"none",cursor:"pointer",background:"rgba(255,255,255,0.08)",color:"#777",fontSize:"0.72rem"}}>✕ Quit</button>
+        </div>
+        <div style={{textAlign:"right"}}>
+          <div style={{color:"#48cae4",fontSize:"0.65rem",fontWeight:700,letterSpacing:"0.1em"}}>COMBO</div>
+          <div style={{color:combo>=20?"#FFD700":combo>=10?"#48cae4":"white",fontSize:"1.5rem",fontWeight:900}}>{combo}x</div>
+        </div>
+      </div>
+      <div style={{position:"relative",width:TOTAL_W,borderRadius:"8px 8px 0 0",overflow:"hidden"}}>
+        <canvas ref={canvasRef} width={TOTAL_W} height={GH} style={{display:"block"}}/>
+        {floats.map(f=>(
+          <div key={f.id} style={{position:"absolute",bottom:30,left:f.x-45,width:90,textAlign:"center",color:f.col,fontWeight:800,fontSize:"0.8rem",pointerEvents:"none",animation:"floatUp 0.9s ease-out forwards",textShadow:`0 0 10px ${f.col}`}}>
+            {f.lbl}<br/><span style={{fontSize:"1rem"}}>+{f.pts}</span>
+          </div>
+        ))}
+      </div>
+      <div style={{background:"linear-gradient(180deg,#1c1a28,#252235)",borderRadius:"0 0 14px 14px",padding:"10px 0 14px",boxShadow:"0 8px 32px rgba(0,0,0,0.7)"}}>
+        <PianoKeys/>
+      </div>
+      <style>{`@keyframes floatUp{0%{transform:translateY(0);opacity:1}100%{transform:translateY(-60px);opacity:0}}`}</style>
+    </div>
+  );
+
+  // ── Menu ────────────────────────────────────────────────────────────────────
+  return(
+    <div style={{minHeight:"100vh",background:"linear-gradient(135deg,#fff0f6,#f0f4ff,#f0fff6)",padding:"2rem 1rem",display:"flex",flexDirection:"column",alignItems:"center"}}>
+      <h1 style={{fontSize:"2.5rem",fontWeight:900,background:"linear-gradient(90deg,#ff8fab,#c77dff,#48cae4,#69ef8e)",WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent",marginBottom:"0.1rem"}}>🎹 Piano Crafts</h1>
+      <p style={{color:"#aaa",marginBottom:"1.5rem",fontSize:"0.9rem",textAlign:"center"}}>Notes fall from above — press the matching key as they hit the line!</p>
+
+      {installable&&(
+        <button onClick={handleInstall}
+          style={{marginBottom:"1rem",padding:"0.55rem 1.4rem",borderRadius:"999px",border:"none",cursor:"pointer",background:"linear-gradient(135deg,#ff8fab,#c77dff)",color:"white",fontWeight:700,fontSize:"0.9rem",boxShadow:"0 4px 16px rgba(200,120,255,0.35)"}}>
+          📲 Install App
+        </button>
+      )}
+
+      <div style={{background:"white",borderRadius:"1.25rem",boxShadow:"0 4px 28px rgba(180,140,255,0.15)",padding:"1.25rem",width:"100%",maxWidth:500,marginBottom:"1rem"}}>
+        <div style={{display:"flex",gap:"0.6rem",marginBottom:"0.9rem"}}>
+          <input value={songInput} onChange={e=>setSongInput(e.target.value)}
+            onKeyDown={e=>e.key==="Enter"&&loadSong(songInput)}
+            onFocus={()=>setInputFocus(true)} onBlur={()=>setInputFocus(false)}
+            placeholder="Type any song name…"
+            style={{flex:1,padding:"0.6rem 1rem",borderRadius:"0.75rem",border:"2px solid #e0d0ff",outline:"none",fontSize:"1rem",color:"#444"}}/>
+          <button onClick={()=>loadSong(songInput)} disabled={!songInput.trim()}
+            style={{padding:"0.6rem 1.1rem",borderRadius:"0.75rem",border:"none",cursor:songInput.trim()?"pointer":"not-allowed",background:"linear-gradient(135deg,#c77dff,#48cae4)",color:"white",fontWeight:700,fontSize:"0.95rem",opacity:songInput.trim()?1:0.45}}>
+            Play ▶
+          </button>
+        </div>
+        <div style={{paddingTop:"0.75rem",borderTop:"1px solid #f0e8ff"}}>
+          <SpeedSlider/>
+        </div>
+      </div>
+
+      <div style={{display:"flex",flexWrap:"wrap",gap:"0.4rem",justifyContent:"center",maxWidth:500,marginBottom:"1.75rem"}}>
+        {SONGS.map(([v,l],i)=>(
+          <button key={v} onClick={()=>loadSong(v)}
+            style={{padding:"0.35rem 0.9rem",borderRadius:"999px",border:"none",cursor:"pointer",fontWeight:600,fontSize:"0.85rem",background:CHIPS[i%CHIPS.length],color:"#555"}}>{l}</button>
+        ))}
+      </div>
+
+      <div style={{background:"linear-gradient(180deg,#f8f0ff,#eee8ff)",borderRadius:"1.25rem",padding:"14px 14px 18px",boxShadow:"0 4px 20px rgba(150,100,255,0.12)"}}>
+        <PianoKeys/>
+      </div>
+      <p style={{color:"#ccc",fontSize:"0.78rem",marginTop:"1rem",textAlign:"center",lineHeight:1.8}}>
+        ⌨️ White: <b>A S D F G H J K L ; '</b> | Black: <b>W E T Y U O P</b><br/>
+        🖱️ Or click/tap the keys
+      </p>
+      <button onClick={()=>{localStorage.removeItem("pc_api_key");setApiKey("");setPhase("apikey");}}
+        style={{marginTop:"1.5rem",padding:"0.3rem 0.8rem",borderRadius:"999px",border:"1px solid #e0d0ff",cursor:"pointer",background:"transparent",color:"#ccc",fontSize:"0.75rem"}}>
+        🔑 Change API Key
+      </button>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+
+<script>
+// ─── Generate app icons using canvas ─────────────────────────────────────────
+function generateIcon(size) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const ctx = c.getContext("2d");
+  const r = size * 0.12;
+  // Background gradient
+  const bg = ctx.createLinearGradient(0, 0, size, size);
+  bg.addColorStop(0, "#c77dff"); bg.addColorStop(1, "#48cae4");
+  ctx.beginPath();
+  ctx.moveTo(r, 0); ctx.lineTo(size-r, 0); ctx.arcTo(size,0,size,r,r);
+  ctx.lineTo(size,size-r); ctx.arcTo(size,size,size-r,size,r);
+  ctx.lineTo(r,size); ctx.arcTo(0,size,0,size-r,r);
+  ctx.lineTo(0,r); ctx.arcTo(0,0,r,0,r);
+  ctx.closePath(); ctx.fillStyle = bg; ctx.fill();
+  // Piano keys
+  const kw = size*0.08, kh = size*0.38, ky = size*0.35, bh = kh*0.6;
+  const whites = 5, startX = size*0.15;
+  for (let i=0; i<whites; i++) {
+    ctx.fillStyle = "rgba(255,255,255,0.92)";
+    ctx.beginPath(); ctx.roundRect(startX+i*(kw+2), ky, kw, kh, 2); ctx.fill();
+  }
+  // Black keys (2 and 4)
+  [1,3].forEach(i => {
+    ctx.fillStyle = "rgba(20,10,40,0.85)";
+    ctx.beginPath(); ctx.roundRect(startX+i*(kw+2)-kw*0.3, ky, kw*0.7, bh, 2); ctx.fill();
+  });
+  // Music note
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  ctx.font = `bold ${size*0.22}px serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("♪", size*0.72, size*0.32);
+  return c.toDataURL("image/png");
+}
+
+const icon192 = generateIcon(192);
+const icon512 = generateIcon(512);
+
+// ─── Inject PWA manifest ──────────────────────────────────────────────────────
+const manifest = {
+  name: "Piano Crafts",
+  short_name: "Piano Crafts",
+  description: "Piano fall game — press keys as notes fall!",
+  start_url: "./",
+  display: "standalone",
+  orientation: "landscape",
+  background_color: "#0d1117",
+  theme_color: "#c77dff",
+  categories: ["games", "music"],
+  icons: [
+    { src: icon192, sizes: "192x192", type: "image/png", purpose: "any maskable" },
+    { src: icon512, sizes: "512x512", type: "image/png", purpose: "any maskable" }
+  ]
+};
+const blob = new Blob([JSON.stringify(manifest)], { type: "application/manifest+json" });
+document.getElementById("pwa-manifest").href = URL.createObjectURL(blob);
+
+// Apple touch icon
+const appleIcon = document.createElement("link");
+appleIcon.rel = "apple-touch-icon"; appleIcon.href = icon192;
+document.head.appendChild(appleIcon);
+
+// ─── Register Service Worker via Blob ────────────────────────────────────────
+const swCode = `
+const CACHE = "piano-crafts-v1";
+const ASSETS = ["/", "./index.html"];
+self.addEventListener("install", e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS).catch(()=>{})));
+  self.skipWaiting();
+});
+self.addEventListener("activate", e => {
+  e.waitUntil(caches.keys().then(keys =>
+    Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))
+  ));
+  self.clients.claim();
+});
+self.addEventListener("fetch", e => {
+  if (e.request.url.includes("anthropic.com")) return; // never cache API calls
+  e.respondWith(
+    caches.match(e.request).then(r => r || fetch(e.request).then(res => {
+      if (res.ok) { const c = res.clone(); caches.open(CACHE).then(cache => cache.put(e.request, c)); }
+      return res;
+    }).catch(() => caches.match("/")))
+  );
+});
+`;
+if ("serviceWorker" in navigator) {
+  const swBlob = new Blob([swCode], { type: "application/javascript" });
+  const swURL = URL.createObjectURL(swBlob);
+  navigator.serviceWorker.register(swURL)
+    .then(() => console.log("✅ Piano Crafts SW registered"))
+    .catch(err => console.warn("SW registration failed (blob scope limitation):", err));
+}
+</script>
+</body>
+</html>
